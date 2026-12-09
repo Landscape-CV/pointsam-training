@@ -14,7 +14,7 @@ import pandas as pd
 from ..data.ground import csf_ground_mask, load_tile
 from ..models.point_sam import build_point_sam
 from .clicks import clicks_at_positions, make_clicks, treex_segment
-from .scoring import click_quality, score_instances, score_raw_masks, tree_sizes
+from .scoring import click_quality, cut_trees, score_instances, score_raw_masks, tree_sizes
 from .segment import fuse_masks, predict_click_masks, save_masks
 
 
@@ -37,7 +37,7 @@ def prepare_tile(tile_dir: str, tile: str, csf: dict, min_tree_points: int = 200
             keep = ~csf_ground_mask(xyz, **csf)
             np.save(path, keep)
     keep = ~csf_ground_mask(xyz, **csf) if keep is None else keep
-    return {"name": tile, "xyz": xyz[keep], "ids": ids[keep], "sizes": sizes, "full_xyz": xyz, "keep": keep}
+    return {"name": tile, "xyz": xyz[keep], "ids": ids[keep], "sizes": sizes, "full_xyz": xyz, "keep": keep, "cut": cut_trees(tile_dir, ids)}
 
 
 def variants_from(cfg: dict) -> list[dict]:
@@ -71,9 +71,10 @@ def run_benchmark(cfg: dict, device: str = "cuda") -> str:
     def record(checkpoint: str, tile: dict, method: str, groups: list, pred: np.ndarray, raw: dict, start: float) -> None:
         base = {"checkpoint": checkpoint, "tile": tile["name"], "clicks_from": method,
                 **click_quality(tile["xyz"], tile["ids"], groups, tile["sizes"]), **raw}
-        #scored twice: strict, and without penalising predictions on unlabelled understory
-        for rule, ignore in (("strict", False), ("ignore_non_tree", True)):
-            row = {**base, "rule": rule, **score_instances(tile["ids"], pred, tile["sizes"], cfg["iou_threshold"], ignore),
+        #scored three ways: strict, without penalising predictions on unlabelled understory, and that again
+        #with trees cut by the tile edge left out (under 90% of the tree inside the tile)
+        for rule, ignore, cut in (("strict", False, None), ("ignore_non_tree", True, None), ("whole_trees", True, tile.get("cut"))):
+            row = {**base, "rule": rule, **score_instances(tile["ids"], pred, tile["sizes"], cfg["iou_threshold"], ignore, cut),
                    "seconds": round(time.time() - start, 1)}
             rows.append(row)
             print(f"{checkpoint} | {tile['name']} | {method} | {rule}: F1={row['f1']:.3f} P={row['precision']:.3f} "

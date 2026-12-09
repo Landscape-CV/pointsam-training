@@ -23,9 +23,11 @@ def predict_click_masks(model, xyz: np.ndarray, click_groups: list[np.ndarray], 
 
     pick says which of the model's 3 candidate masks is kept: "score" is the one the model rates highest, as in
     real use. "first" is always candidate 0. "truth" is the one that best overlaps the true tree under the click
-    (measured on the crop's sampled points, from truth_ids), which shows what a perfect choice would be worth."""
-    if pick not in ("score", "first", "truth") or (pick == "truth" and truth_ids is None):
-        raise ValueError(f"pick must be score, first or truth (with truth_ids), got {pick!r}")
+    (measured on the crop's sampled points, from truth_ids), which shows what a perfect choice would be worth.
+    "fewest_clicks" keeps the candidate with the fewest other trees' clicks inside it, and the model's score
+    settles ties. A mask holding a neighbour's click has most likely run over that neighbour. It needs no labels."""
+    if pick not in ("score", "first", "truth", "fewest_clicks") or (pick == "truth" and truth_ids is None):
+        raise ValueError(f"pick must be score, first, fewest_clicks or truth (with truth_ids), got {pick!r}")
     rng = np.random.default_rng(seed)
     first_clicks = np.stack([group[0] for group in click_groups]) if click_groups else np.zeros((0, 3))
     click_tree = cKDTree(first_clicks[:, :2]) if negative_clicks and len(first_clicks) > 1 else None
@@ -92,6 +94,16 @@ def predict_click_masks(model, xyz: np.ndarray, click_groups: list[np.ndarray], 
                     target = truth_ids[sample] == tree
                     overlap = (candidates[k] & target).sum(axis=1) / np.maximum((candidates[k] | target).sum(axis=1), 1)
                     best[k] = int(overlap.argmax())
+        elif pick == "fewest_clicks":
+            candidates = (out_masks > 0).cpu().numpy()
+            model_scores = out_scores.float().cpu().numpy()
+            #the sampled point each click in this crop sits on. A click over half a metre from any sampled point is skipped
+            inside = np.flatnonzero((np.abs(first_clicks[:, :2] - centre) <= half).all(axis=1))
+            distance, at = cKDTree(points).query(first_clicks[inside])
+            for k, g in enumerate(group_ids):
+                others = at[(inside != g) & (distance < 0.5)]
+                count = candidates[k][:, others].sum(axis=1)
+                best[k] = int(np.where(count == count.min(), model_scores[k], -np.inf).argmax())
         row = torch.arange(len(group_ids), device=out_scores.device)
         crop_logits = out_masks[row, best].float().cpu().numpy()
         crop_scores = out_scores[row, best].float().cpu().numpy()

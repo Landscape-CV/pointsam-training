@@ -5,6 +5,10 @@ Every tree in the whole tile counts, including trees that ground removal or the 
 Kevin's instance benchmark can miss these (a dropped tree never becomes a false negative), so here the
 list of trees and their sizes comes from the full tile, before any points are removed.
 """
+import functools
+import glob
+import os
+
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
@@ -15,27 +19,54 @@ def tree_sizes(ids: np.ndarray, min_points: int = 200) -> dict[int, int]:
     return {int(t): int(c) for t, c in zip(trees, counts) if c >= min_points}
 
 
+def cut_trees(tile_dir: str, ids: np.ndarray, min_share: float = 0.9) -> set[int]:
+    """Trees with less than min_share of their points inside this tile, given the tile's labels (ids). A tile is a square cut out of a strip, so a
+    tree on its edge is cut: the label keeps only the part inside, often a piece of crown with no trunk.
+
+    Tree numbers are the same in every tile and strip, so a tree's total is counted over every tile in the folder.
+    A tree cut by the edge of the data itself can't be seen this way and counts as whole."""
+    totals = _tree_totals(tile_dir)
+    trees, counts = np.unique(ids[ids > 0], return_counts=True)
+    return {int(t) for t, c in zip(trees, counts) if c / totals.get(int(t), c) < min_share}
+
+
+@functools.lru_cache(maxsize=None)
+def _tree_totals(tile_dir: str) -> dict[int, int]:
+    totals: dict[int, int] = {}
+    for path in sorted(glob.glob(os.path.join(tile_dir, "*_instances.npy"))):
+        trees, counts = np.unique(np.load(path), return_counts=True)
+        for t, c in zip(trees.tolist(), counts.tolist()):
+            totals[t] = totals.get(t, 0) + c
+    return totals
+
+
 def match_instances(work_ids: np.ndarray, pred: np.ndarray, sizes: dict[int, int], iou_threshold: float = 0.5,
-                    ignore_non_tree_preds: bool = False) -> dict:
+                    ignore_non_tree_preds: bool = False, ignore_trees: set[int] | None = None) -> dict:
     """Pair each tree with at most one prediction. This is the matching behind the F1 score, returned whole
     so a picture can colour the same pairs the score counted.
 
     matches maps a tree to (prediction, IoU) for pairs at or above the threshold. best_per_tree is every tree's
     best IoU with any prediction, 0 if nothing overlaps it. ignored lists predictions mostly on non-tree points.
+
+    ignore_trees (from cut_trees) leaves those trees out altogether: they are not trees to find, and a prediction
+    lying mostly on them is neither right nor wrong. This is how forest benchmarks treat trees cut by the plot edge.
     """
     pred_ids, pred_counts = np.unique(pred[pred >= 0], return_counts=True)
     ignored = []
-    if ignore_non_tree_preds and len(pred_ids):
+    skip = work_ids <= 0 if ignore_non_tree_preds else np.zeros(len(work_ids), dtype=bool)
+    if ignore_trees:
+        skip = skip | np.isin(work_ids, sorted(ignore_trees))
+    if skip.any() and len(pred_ids):
         keep = []
         for pid in pred_ids:
-            if (work_ids[pred == pid] <= 0).mean() > 0.5:
+            if skip[pred == pid].mean() > 0.5:
                 ignored.append(int(pid))
             else:
                 keep.append(pid)
         pred_counts = pred_counts[np.isin(pred_ids, keep)]
         pred_ids = np.array(keep, dtype=pred_ids.dtype)
 
-    tree_ids = np.array(sorted(sizes))
+    tree_ids = np.array(sorted(t for t in sizes if not ignore_trees or t not in ignore_trees), dtype=np.int64)
     n_trees, n_preds = len(tree_ids), len(pred_ids)
     matches = {}
     best_per_tree = np.zeros(n_trees)
@@ -56,13 +87,14 @@ def match_instances(work_ids: np.ndarray, pred: np.ndarray, sizes: dict[int, int
 
 
 def score_instances(work_ids: np.ndarray, pred: np.ndarray, sizes: dict[int, int], iou_threshold: float = 0.5,
-                    ignore_non_tree_preds: bool = False) -> dict:
+                    ignore_non_tree_preds: bool = False, ignore_trees: set[int] | None = None) -> dict:
     """work_ids and pred line up on the points kept after ground removal. pred is -1 for unassigned.
 
     ignore_non_tree_preds skips predictions mostly on non-tree points, instead of counting them as false
-    positives. That is useful where unlabelled understory could be a correct find.
+    positives. That is useful where unlabelled understory could be a correct find. ignore_trees leaves out trees
+    cut by the tile edge, see match_instances.
     """
-    match = match_instances(work_ids, pred, sizes, iou_threshold, ignore_non_tree_preds)
+    match = match_instances(work_ids, pred, sizes, iou_threshold, ignore_non_tree_preds, ignore_trees)
     n_trees, n_preds = len(match["tree_ids"]), len(match["pred_ids"])
     matched = [iou for _, iou in match["matches"].values()]
     tp = len(matched)

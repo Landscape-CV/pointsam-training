@@ -5,6 +5,11 @@ Ported unchanged in behaviour from Kevin Hu's promptable_instance.py, so the fir
 All of these expect a tile with the ground already removed. Each click list item is an array (K, 3),
 with K clicks on the same tree.
 """
+import os
+import subprocess
+import sys
+import tempfile
+
 import numpy as np
 
 
@@ -156,7 +161,27 @@ def clicks_at_positions(xyz: np.ndarray, positions: np.ndarray, height: float = 
 
 def treex_segment(full_xyz: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """The whole TreeX algorithm: trunk detection, then growing each crown out from its trunk. It removes the
-    ground itself, so it gets the whole tile. Returns a tree label per point (-1 for none) and trunk positions (x, y)."""
+    ground itself, so it gets the whole tile. Returns a tree label per point (-1 for none) and trunk positions (x, y).
+
+    It runs in a process of its own. On a Mac it crashes while growing crowns when Point-SAM's libraries are
+    loaded in the same process, which killed the notebook kernel. TREESEG_TREEX_INLINE=1 runs it in this process."""
+    if os.environ.get("TREESEG_TREEX_INLINE") == "1":
+        return _treex_segment_here(full_xyz)
+    code = ("import sys, numpy as np; from treeseg.engine.clicks import _treex_segment_here; "
+            "labels, positions = _treex_segment_here(np.load(sys.argv[1])); np.save(sys.argv[2], labels); np.save(sys.argv[3], positions)")
+    source = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    with tempfile.TemporaryDirectory() as folder:
+        paths = [os.path.join(folder, name) for name in ("points.npy", "labels.npy", "positions.npy")]
+        np.save(paths[0], full_xyz)
+        #TreeX logs every trunk it looks at, over a thousand lines a tile, so its output is only shown if it fails
+        done = subprocess.run([sys.executable, "-c", code, *paths], capture_output=True, text=True,
+                              env={**os.environ, "PYTHONPATH": os.pathsep.join([source, os.environ.get("PYTHONPATH", "")]), "TREESEG_TREEX_INLINE": "1"})
+        if done.returncode != 0:
+            raise RuntimeError(f"TreeX stopped with code {done.returncode}:\n{(done.stdout + done.stderr)[-2000:]}")
+        return np.load(paths[1]), np.load(paths[2])
+
+
+def _treex_segment_here(full_xyz: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     from pointtree.instance_segmentation import TreeXAlgorithm, TreeXPresetTLS
 
     offset = full_xyz.mean(axis=0)

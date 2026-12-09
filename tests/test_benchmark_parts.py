@@ -384,3 +384,26 @@ def test_variants_get_their_own_rows_and_ground_removal_is_saved_once(tmp_path, 
     assert sorted(table["checkpoint"].unique()) == ["fake_base", "fake_best", "fake_centred"]
     benchmark.run_benchmark(cfg, device="cpu")
     assert len(calls) == 1 and (tmp_path / "ground" / "t_keep_resolution0.5.npy").exists()  # the second run reused the saved one
+
+
+def test_cut_trees_are_left_out_of_the_score(tmp_path):
+    #tree 1 is whole in tile a. Tree 2 has 4 of its 10 points in tile a and 6 in tile b, so it is cut in both
+    np.save(tmp_path / "a_instances.npy", np.array([1] * 10 + [2] * 4 + [-1] * 2))
+    np.save(tmp_path / "b_instances.npy", np.array([2] * 6))
+    from treeseg.engine.scoring import cut_trees
+    assert cut_trees(str(tmp_path), np.load(tmp_path / "a_instances.npy")) == {2}
+    assert cut_trees(str(tmp_path), np.load(tmp_path / "b_instances.npy")) == {2}
+
+    ids = np.array([1] * 10 + [2] * 4 + [-1] * 2)
+    pred = np.array([0] * 10 + [1] * 4 + [-1] * 2)  # both trees found exactly
+    sizes = {1: 10, 2: 4}
+    both = score_instances(ids, pred, sizes)
+    whole = score_instances(ids, pred, sizes, ignore_trees={2})
+    assert (both["trees"], both["tp"], both["predictions"]) == (2, 2, 2)
+    #the cut tree is not a tree to find, and the prediction on it is neither right nor wrong
+    assert (whole["trees"], whole["tp"], whole["predictions"], whole["preds_ignored"]) == (1, 1, 1, 1)
+
+    missed = np.array([-1] * 10 + [1] * 4 + [-1] * 2)  # only the cut tree found
+    assert score_instances(ids, missed, sizes, ignore_trees={2})["f1"] == 0.0
+    #with nothing left out the numbers are what they were before this option existed
+    assert score_instances(ids, pred, sizes, ignore_trees=None) == both

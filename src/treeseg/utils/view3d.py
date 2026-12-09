@@ -141,20 +141,42 @@ def plot_click_kinds(item: dict, positions: dict, mask_index: int = 0, title: st
 
 
 def plot_mask_candidates(result: dict, title: str = ""):
-    """The true tree, then the 3 masks the model returned for one click, side view. Green title: the model's pick."""
+    """The true tree, then the 3 masks the model returned for one click, from above and from two sides a quarter
+    turn apart. The green diamond is the click. Green title: the model's pick.
+
+    Optional keys in result: "others" (the clicks of other trees in the crop, drawn as black crosses), "inside"
+    (how many of them lie in each mask) and "rule_pick" (the mask the fewest_clicks rule keeps, titled in blue)."""
     import matplotlib.pyplot as plt
 
     coords, truth = result["coords"], result["truth"]
-    fig, axes = plt.subplots(1, 4, figsize=(16, 4.6), dpi=110, sharey=True)
+    others, inside, rule_pick = result.get("others"), result.get("inside"), result.get("rule_pick")
+    span = np.ptp(coords, axis=0)
+    #each row as tall as its view needs, so the three keep the same scale
+    heights = [max(span[1], 1e-6), max(span[2], 1e-6), max(span[2], 1e-6)]
+    width = 16
+    fig, axes = plt.subplots(3, 4, figsize=(width, min(22, width / 4 * sum(heights) / max(span[0], span[1], 1e-6) + 1.5)), dpi=110,
+                             gridspec_kw={"height_ratios": heights})
     panels = [("True tree", truth, None)] + [(f"Mask {i + 1}: IoU {result['ious'][i]:.2f}, model score {result['scores'][i]:.2f}", result["masks"][i], i) for i in range(3)]
-    for ax, (label, mask, index) in zip(axes, panels):
-        ax.scatter(coords[~mask, 0], coords[~mask, 2], s=0.8, c=NOT_TREE, linewidths=0)
-        ax.scatter(coords[mask, 0], coords[mask, 2], s=1.6, c="#eb6834", linewidths=0)
-        ax.scatter(result["click"][:, 0], result["click"][:, 2], s=110, c="#008300", marker="D", edgecolors="white", zorder=5)
-        picked = index == result["picked"]
-        ax.set_title(("MODEL'S PICK\n" if picked else "\n") + label, fontsize=10, color="#008300" if picked else "#0b0b0b", loc="left")
-        ax.set_aspect("equal")
-        ax.spines[["top", "right"]].set_visible(False)
+    views = (("from above", 0, 1), ("from the side", 0, 2), ("from the other side", 1, 2))
+    for column, (label, mask, index) in enumerate(panels):
+        for row, (view, a, b) in enumerate(views):
+            ax = axes[row, column]
+            ax.scatter(coords[~mask, a], coords[~mask, b], s=0.8, c=NOT_TREE, linewidths=0)
+            ax.scatter(coords[mask, a], coords[mask, b], s=1.6, c="#eb6834", linewidths=0)
+            if others is not None and len(others):
+                ax.scatter(others[:, a], others[:, b], s=55, c="black", marker="x", linewidths=1.8, zorder=4)
+            ax.scatter(result["click"][:, a], result["click"][:, b], s=110, c="#008300", marker="D", edgecolors="white", zorder=5)
+            ax.set_aspect("equal")
+            ax.set_xticks([])
+            ax.set_yticks([])
+            ax.spines[["top", "right"]].set_visible(False)
+            if column == 0:
+                ax.set_ylabel(view)
+        picked, ruled = index == result["picked"], index is not None and index == rule_pick
+        tags = " + ".join(tag for tag, on in (("MODEL'S PICK", picked), ("NEW RULE'S PICK", ruled)) if on)
+        if inside is not None and index is not None:
+            label += f"\n{int(inside[index])} other clicks inside"
+        axes[0, column].set_title(tags + "\n" + label, fontsize=10, color="#008300" if picked else "#1f5fbf" if ruled else "#0b0b0b", loc="left")
     fig.suptitle(title, x=0.02, ha="left", fontsize=11)
     fig.tight_layout()
     return fig
