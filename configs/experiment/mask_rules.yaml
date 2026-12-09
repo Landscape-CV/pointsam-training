@@ -1,0 +1,33 @@
+# Can the right one of the model's 3 candidate masks be chosen without labels? Val tiles only, no training.
+#   base            the model's own top score (today)
+#   fewest_clicks   the candidate with the fewest other trees' clicks inside it, score settles ties
+#   best_of_3       chosen with the labels: the ceiling for any rule
+# Every row is scored three ways. The whole_trees rule leaves out trees cut by the tile edge.
+tile_dir: data/wytham_isprs/tiles
+tiles: [isprs_val_t00_00, isprs_val_t00_01, isprs_val_t00_02]
+out_dir: results/mask_rules/benchmark
+
+checkpoints:
+  isprs_lora: results/isprs_lora/best.safetensors
+
+csf: {resolution: 0.5, threshold: 0.5, iterations: 500, rigidness: 1}
+ground_cache: results/ground
+
+# TreeX with no model, as the bar to beat
+baselines: [treex_full]
+
+# perfect isolates the masks: every tree has a click on it. treex shows what carries over to real clicks
+click_methods: [perfect, treex]
+
+variants:
+  - {name: base}
+  - {name: best_of_3, pick: truth}
+  - {name: fewest_clicks, pick: fewest_clicks}   # last, so the pictures at the end of 03_benchmark show this one
+
+min_tree_points: 200
+iou_threshold: 0.5
+crop_size: 12.0
+crop_stride: 4.0
+crop_points: 10000
+group_number: 512
+group_size: 64
